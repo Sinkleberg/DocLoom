@@ -106,6 +106,32 @@ test('xlsx: shared strings, inline strings, sheet name and numbers', () => {
   assert.equal(rows[2][4], 'یادداشت');
 });
 
+test('xlsx: grouped headers align to their leaf columns without rewriting raw cells', () => {
+  const inline = (ref, text) => `<c r="${ref}" t="inlineStr"><is><t>${text}</t></is></c>`;
+  const xml = SHEET_XML([
+    [inline('A1', 'Date'), inline('B1', 'Amounts'), inline('D1', 'Balance')],
+    [inline('B2', 'Debit'), inline('C2', 'Credit')],
+    [inline('A3', '1405/05/11'), nCell('B3', 30), nCell('C3', 120), nCell('D3', 1090)],
+  ]).replace(
+    '</worksheet>',
+    '<mergeCells><mergeCell ref="A1:A2"/><mergeCell ref="B1:C1"/><mergeCell ref="D1:D2"/>' +
+    '<mergeCell ref="XFE1:XFE2"/><mergeCell ref="A1048576:A1048577"/><mergeCell ref="D3:A2"/>' +
+    '<mergeCell ref="A0:A1"/></mergeCells></worksheet>',
+  );
+  const [sheet] = readWorkbook(zipSync({ 'xl/worksheets/sheet1.xml': strToU8(xml) }), 'grouped.xlsx').sheets;
+  assert.deepEqual(sheet.merges, [
+    { top: 0, left: 0, bottom: 1, right: 0 },
+    { top: 0, left: 1, bottom: 0, right: 2 },
+    { top: 0, left: 3, bottom: 1, right: 3 },
+  ]);
+  assert.deepEqual(sheet.rows[1], [null, 'Debit', 'Credit']);
+  assert.equal(parseStatement(sheet.rows).ok, false);
+  const statement = parseStatement(sheet.rows, { merges: sheet.merges });
+  assert.equal(statement.headerIndex, 1);
+  assert.deepEqual(statement.columns, { date: 0, withdraw: 1, deposit: 2, balance: 3 });
+  assert.deepEqual(statement.records.map(({ deposit, withdraw, balance }) => [deposit, withdraw, balance]), [[120, 30, 1090]]);
+});
+
 test('SpreadsheetML named .xls is read, not mistaken for a binary workbook', () => {
   const xml = `<?xml version="1.0"?><Workbook xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">
     <Worksheet ss:Name="Sheet1"><Table>
@@ -213,6 +239,24 @@ test('a statement parses: amounts, dates, a dropped total row, and recomputed su
   assert.equal(s.net, 999300);
   assert.equal(s.closing, 194310258);
   assert.equal(s.from.text, '1405/06/05');
+});
+
+test('a money group with two Amount children does not pick one arbitrarily', () => {
+  const rows = [
+    ['Date', 'Description', 'Credit', null, 'Debit', 'Balance'],
+    [null, null, 'Amount', 'Amount', 'Debit', null],
+    ['1405/05/11', 'Synthetic transfer', 25, 30, 10, 1020],
+  ];
+  const merges = [
+    { top: 0, left: 0, bottom: 1, right: 0 },
+    { top: 0, left: 1, bottom: 1, right: 1 },
+    { top: 0, left: 2, bottom: 0, right: 3 },
+    { top: 0, left: 5, bottom: 1, right: 5 },
+  ];
+  const statement = parseStatement(rows, { merges });
+  assert.equal(statement.headerIndex, 1);
+  assert.equal(statement.columns.deposit, undefined);
+  assert.equal(statement.columns.withdraw, 4);
 });
 
 test('an account number repeated on every row becomes metadata, not a column', () => {

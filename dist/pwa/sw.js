@@ -1,5 +1,5 @@
 // DocLoom service worker: versioned cache-first app shell. The version placeholder below is replaced at build time.
-const VERSION = '751ab21b36';
+const VERSION = 'dd32a0c09d';
 const CACHE = 'docloom-' + VERSION;
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png'];
 

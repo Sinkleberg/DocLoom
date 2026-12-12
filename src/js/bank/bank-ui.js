@@ -3,6 +3,7 @@
 // column picker — only the choices that change what is in the report, not how it looks.
 import { store } from '../core/store.js';
 import { el } from '../core/dom.js';
+import { t } from '../core/i18n.js';
 import { notify } from '../core/notify.js';
 import { openModal } from '../ui/modal.js';
 import { preview, setContent, applyLook } from '../editor/preview.js';
@@ -11,7 +12,7 @@ import { readWorkbook, SheetError } from './sheet-read.js';
 import { parseStatement } from './bank-table.js';
 import { guessBank, monthlyTable } from './bank-report.js';
 import { buildStatementHTML } from './statement-html.js';
-import { toFaDigits } from './normalize.js';
+import { isBlankRow, toFaDigits } from './normalize.js';
 import { markdownToHTML } from '../content/markdown.js';
 
 export const SPREADSHEET_RE = /\.(xlsx|xlsm|xls|csv|xml)$/i;
@@ -19,29 +20,50 @@ export const MAX_SHEET_BYTES = 12 * 1024 * 1024;
 
 const fa = (n) => toFaDigits(String(n));
 
-/** Read a File and hand back every sheet that looks like a statement. */
-async function readStatements(file) {
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  const wb = readWorkbook(bytes, file.name);
-  return wb.sheets.map((sheet) => ({ sheet, statement: parseStatement(sheet.rows) })).filter((s) => s.statement.ok);
+function chooseSheet(sheets, fileName) {
+  const lang = store.get('lang');
+  const id = 'bank-sheet';
+  const select = el(
+    'select',
+    { id, class: 'lib-sort', 'data-autofocus': '' },
+    sheets.map((sheet, i) => el('option', { value: String(i), text: sheet.name, dir: 'auto' })),
+  );
+  openModal({
+    title: t('bankSheetTitle', lang),
+    closeLabel: t('bankSheetClose', lang),
+    body: el('div', { class: 'field' }, el('label', { for: id, text: t('bankSheetLabel', lang) }), select),
+    actions: [
+      { label: t('bankSheetCancel', lang), kind: '' },
+      { label: t('bankSheetContinue', lang), kind: 'primary', value: true },
+    ],
+    onClose: (confirmed) => {
+      if (confirmed) showBankReport(sheets[Number(select.value)], fileName);
+    },
+  });
 }
 
 export async function openBankImport(file) {
   if (!file) return;
   if (file.size > MAX_SHEET_BYTES) return notify('فایل اکسل بزرگ‌تر از ۱۲ مگابایت است.');
 
-  let found;
+  let sheets;
   try {
-    found = await readStatements(file);
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    sheets = readWorkbook(bytes, file.name).sheets.filter((sheet) => sheet.rows.some((row) => !isBlankRow(row)));
   } catch (e) {
     return notify(e instanceof SheetError ? e.message : 'خواندن فایل اکسل ممکن نشد.', { duration: 7000 });
   }
-  if (!found.length) {
-    return notify('در این فایل جدول گردش حساب پیدا نشد؛ ستون‌های تاریخ، واریز و برداشت لازم است.', { duration: 7000 });
+  if (sheets.length > 1) return chooseSheet(sheets, file.name);
+  showBankReport(sheets[0], file.name);
+}
+
+function showBankReport(sheet, fileName) {
+  const statement = sheet && parseStatement(sheet.rows, { merges: sheet.merges });
+  if (!statement?.ok) {
+    return notify(t('bankSheetNoStatement', store.get('lang')), { duration: 7000 });
   }
 
-  let pick = found[0];
-  const bank = guessBank(file.name, pick.sheet.name, JSON.stringify(pick.statement.meta));
+  const bank = guessBank(fileName, sheet.name, JSON.stringify(statement.meta));
   const opts = { sort: 'asc', mergeFees: false, summary: true, legend: true, totalRow: true, digits: 'fa', chart: false, minAmount: 0 };
 
   const info = el('p', { class: 'modal-note bank-info' });
@@ -75,19 +97,10 @@ export async function openBankImport(file) {
     refresh();
   });
 
-  const sheetPick =
-    found.length > 1
-      ? el('select', { class: 'lib-sort', 'aria-label': 'برگه' }, ...found.map((f, i) => el('option', { value: String(i), text: f.sheet.name })))
-      : null;
-  sheetPick?.addEventListener('change', () => {
-    pick = found[Number(sheetPick.value)];
-    refresh();
-  });
-
   let report = null;
   function refresh() {
-    report = buildStatementHTML({ statement: pick.statement, options: { ...opts, bank } });
-    const st = pick.statement;
+    report = buildStatementHTML({ statement, options: { ...opts, bank } });
+    const st = statement;
     const s = report.summary;
     info.textContent = [
       bank ? `بانک ${bank}` : 'بانک ناشناس',
@@ -110,7 +123,6 @@ export async function openBankImport(file) {
     'div',
     { class: 'bank-wrap' },
     info,
-    sheetPick ? el('div', { class: 'field' }, el('span', { class: 'lab', text: 'برگه' }), sheetPick) : null,
     el('div', { class: 'field' }, el('label', { class: 'lab', for: 'bopt-sort', text: 'ترتیب ردیف‌ها' }), sortPick),
     el(
       'div',

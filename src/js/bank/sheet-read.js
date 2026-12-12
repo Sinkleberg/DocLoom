@@ -1,11 +1,10 @@
 // Spreadsheet reader. Pure: takes bytes, returns sheets of plain cell values. No DOM, no state.
 //
-// Three formats, because that is what banks actually hand out:
+// The formats banks actually hand out:
 //   .xlsx          OOXML — a zip of XML, opened with fflate (already bundled for the Word/PNG exports)
 //   .xls / .xml    SpreadsheetML 2003 — plain XML. Bank Keshavarzi ships this *named* .xls.
 //   .csv / .txt    delimiter sniffed from the header line
-// A real BIFF8 .xls (the old binary one) is detected and refused with a Persian message rather
-// than half-parsed; `isLegacyXls()` lets the UI say so clearly.
+//   .xls           BIFF8 workbook in an OLE2 compound file
 import { unzipSync, strFromU8 } from 'fflate';
 import { readBiff } from './biff.js';
 import { decodeXML, attrOf as attr, elements } from '../core/xml.js';
@@ -85,7 +84,28 @@ function readXlsx(bytes) {
   }
   if (!sheets.length) sheets.push({ name: 'Sheet1', path: 'xl/worksheets/sheet1.xml' });
 
-  return sheets.map(({ name, path }) => ({ name, rows: readSheetXml(text(path) || '', shared) }));
+  return sheets.map(({ name, path }) => {
+    const xml = text(path) || '';
+    return { name, rows: readSheetXml(xml, shared), merges: readSheetMerges(xml) };
+  });
+}
+
+/** Keep merge rectangles separate from raw values and limited to the OOXML grid. */
+function readSheetMerges(xml) {
+  const merges = [];
+  for (const group of elements(xml, 'mergeCells')) {
+    for (const cell of elements(group.body, 'mergeCell')) {
+      const ref = /^([A-Z]{1,3})([1-9]\d{0,6}):([A-Z]{1,3})([1-9]\d{0,6})$/i.exec(attr(cell.open, 'ref') || '');
+      if (!ref) continue;
+      const [, firstCol, firstRow, lastCol, lastRow] = ref;
+      const top = Number(firstRow) - 1;
+      const bottom = Number(lastRow) - 1;
+      const left = colFromRef(firstCol);
+      const right = colFromRef(lastCol);
+      if (top <= bottom && bottom < 1048576 && left <= right && right < 16384) merges.push({ top, left, bottom, right });
+    }
+  }
+  return merges;
 }
 
 function readSheetXml(xml, shared) {

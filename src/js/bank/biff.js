@@ -2,8 +2,8 @@
 //
 // Only the records a statement needs: the sheet index (BOUNDSHEET), the shared-string table
 // (SST, which may be split across CONTINUE records mid-string) and the cell records
-// LABELSST / LABEL / RK / MULRK / NUMBER / BOOLERR / FORMULA. Styles, formulas-as-formulas,
-// charts and everything else are skipped on purpose.
+// LABELSST / LABEL / RK / MULRK / NUMBER / BOOLERR / FORMULA, plus MERGECELLS.
+// Styles, formulas-as-formulas, charts and everything else are skipped on purpose.
 import { openCfb, workbookStream, CfbError } from './cfb.js';
 
 export { CfbError };
@@ -24,6 +24,7 @@ const REC = {
   STRING: 0x0207,
   BLANK: 0x0201,
   MULBLANK: 0x00be,
+  MERGECELLS: 0x00e5,
 };
 
 /** Every record in the stream, with the offset it started at. */
@@ -164,8 +165,23 @@ export function rkValue(rk) {
   return rk & 1 ? v / 100 : v;
 }
 
+/** The biff8 record has a range count followed by eight bytes per rectangle. */
+function readMerges(data, dv, merges) {
+  if (data.length < 2) return;
+  const count = dv.getUint16(0, true);
+  if (data.length !== 2 + count * 8) return;
+  for (let at = 2; at < data.length; at += 8) {
+    const top = dv.getUint16(at, true);
+    const bottom = dv.getUint16(at + 2, true);
+    const left = dv.getUint16(at + 4, true);
+    const right = dv.getUint16(at + 6, true);
+    if (top <= bottom && left <= right && right < 256) merges.push({ top, left, bottom, right });
+  }
+}
+
 function readSheet(recs, startIndex, sst) {
   const rows = [];
+  const merges = [];
   const put = (r, c, v) => {
     if (!rows[r]) rows[r] = [];
     rows[r][c] = v;
@@ -211,6 +227,9 @@ function readSheet(recs, startIndex, sst) {
         } else put(row, col, dv.getFloat64(6, true));
         break;
       }
+      case REC.MERGECELLS:
+        readMerges(data, dv, merges);
+        break;
       case REC.STRING:
         if (pendingFormula) {
           put(pendingFormula.row, pendingFormula.col, longString(data, 0));
@@ -225,10 +244,10 @@ function readSheet(recs, startIndex, sst) {
     if (!rows[r]) rows[r] = [];
     else for (let c = 0; c < rows[r].length; c++) if (rows[r][c] === undefined) rows[r][c] = null;
   }
-  return rows;
+  return { rows, merges };
 }
 
-/** readBiff(bytes) -> [{ name, rows }] for a binary .xls. Throws CfbError when it is not one. */
+/** readBiff(bytes) -> [{ name, rows, merges }] for a binary .xls. Throws CfbError when it is not one. */
 export function readBiff(bytes) {
   const wb = workbookStream(openCfb(bytes));
   if (!wb) throw new CfbError('no workbook stream in this compound file');
@@ -257,7 +276,8 @@ export function readBiff(bytes) {
   const byOffset = new Map(recs.map((r, i) => [r.at, i]));
   const out = sheets.map((s, i) => {
     const start = byOffset.get(s.pos);
-    return { name: s.name || `Sheet${i + 1}`, rows: start === undefined ? [] : readSheet(recs, start + 1, sst) };
+    const cells = start === undefined ? { rows: [], merges: [] } : readSheet(recs, start + 1, sst);
+    return { name: s.name || `Sheet${i + 1}`, ...cells };
   });
-  return out.length ? out : [{ name: 'Sheet1', rows: readSheet(recs, 1, sst) }];
+  return out.length ? out : [{ name: 'Sheet1', ...readSheet(recs, 1, sst) }];
 }

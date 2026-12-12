@@ -22,6 +22,13 @@ test('t() returns localized strings with English fallback', () => {
   assert.equal(t('nonexistentKey', 'fa'), 'nonexistentKey');
 });
 
+test('the worksheet picker has localized labels in both UI languages', () => {
+  for (const key of ['Title', 'Label', 'Continue', 'Cancel', 'Close', 'NoStatement'].map((name) => 'bankSheet' + name)) {
+    assert.notEqual(t(key, 'en'), key);
+    assert.notEqual(t(key, 'fa'), t(key, 'en'));
+  }
+});
+
 test('all drawer groups and tools define both en and fa labels', () => {
   for (const [k, v] of Object.entries(GROUP_I18N)) {
     assert.ok(v.en?.name && v.en?.short, `missing en group i18n for ${k}`);

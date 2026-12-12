@@ -5,14 +5,14 @@ let seq = 0;
 const FOCUSABLE = 'button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[href],[tabindex]:not([tabindex="-1"]),[contenteditable="true"]';
 
 /**
- * openModal({ title, body: Node|string, actions: [{label, kind:'primary'|'soft'|'danger'|'', onClick, keepOpen}], onClose, wide })
+ * openModal({ title, body: Node|string, actions: [{label, kind:'primary'|'soft'|'danger'|'', onClick, keepOpen}], onClose, wide, closeLabel })
  * returns { close(), el }
  */
-export function openModal({ title, body, actions = [], onClose, wide = false }) {
+export function openModal({ title, body, actions = [], onClose, wide = false, closeLabel = 'بستن' }) {
   const root = document.getElementById('modal');
   const opener = document.activeElement;
   const id = 'modalTitle' + ++seq;
-  const closeBtn = el('button', { type: 'button', class: 'btn ghost', 'aria-label': 'بستن', text: 'بستن' });
+  const closeBtn = el('button', { type: 'button', class: 'btn ghost', 'aria-label': closeLabel, text: closeLabel });
   const bodyEl = el('div', { class: 'modalbody' }, typeof body === 'string' ? el('p', { text: body }) : body);
   const foot = el('div', { class: 'modalfoot' });
   const box = el(

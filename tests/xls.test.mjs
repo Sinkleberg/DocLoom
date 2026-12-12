@@ -135,6 +135,24 @@ test('a BIFF8 workbook round-trips through the OLE2 container', () => {
   assert.deepEqual(sheets[0].rows[1], ['1405/05/11', 5000, 52404177]);
 });
 
+test('BIFF8 MERGECELLS retains bounded ranges without filling the covered cells', () => {
+  const merge = (...values) => rec(0x00e5, cat(...values.map(u16b)));
+  const wb = buildWorkbook('Ledger', ['Date', 'Debit', 'Balance', '1405/05/11'], [
+    ...CELLS,
+    merge(2, 0, 0, 0, 1, 2, 1, 0, 0), // one valid range and one reversed
+    merge(1, 1, 2, 2, 2),
+    merge(1, 1, 2, 0, 256), // outside the BIFF8 column limit
+    merge(1, 1, 2, 2), // incomplete record is ignored
+  ]);
+  const [sheet] = readBiff(buildCfb(pad(wb)));
+  assert.deepEqual(sheet.merges, [
+    { top: 0, left: 0, bottom: 0, right: 1 },
+    { top: 1, left: 2, bottom: 2, right: 2 },
+  ]);
+  assert.deepEqual(sheet.rows[1], ['1405/05/11', 5000, 52404177]);
+  assert.equal(sheet.rows.length, 2);
+});
+
 test('readWorkbook routes a binary .xls through the BIFF reader', () => {
   const file = buildCfb(pad(buildWorkbook('Sheet1', ['تاریخ', 'واریز', 'مانده', '1405/05/11'], CELLS)));
   const wb = readWorkbook(file, 'bankStatements.xls');

@@ -50,7 +50,9 @@ export function matchField(header) {
  * Returns { index, score } with index -1 when the sheet is not a statement.
  */
 // Refah's longest preamble puts the header on row 15, so the scan has to reach well past it.
-export function findHeaderRow(rows, { scan = 30 } = {}) {
+const HEADER_SCAN = 30;
+
+export function findHeaderRow(rows, { scan = HEADER_SCAN, parents } = {}) {
   let best = { index: -1, score: 0 };
   const limit = Math.min(rows.length, scan);
   for (let i = 0; i < limit; i++) {
@@ -58,8 +60,8 @@ export function findHeaderRow(rows, { scan = 30 } = {}) {
     if (cells.length < 3) continue;
     const lower = cells.map((c) => c.toLowerCase());
     const score = SIGNALS.filter((s) => lower.some((c) => c.includes(s))).length;
-    // A later row only wins on a strictly better score, so the topmost real header is kept.
-    if (score > best.score) best = { index: i, score };
+    // Ties keep the first row unless this is a leaf header of that row.
+    if (score > best.score || (score === best.score && parents?.get(i)?.has(best.index))) best = { index: i, score };
   }
   return best.score >= 3 ? best : { index: -1, score: best.score };
 }
@@ -76,6 +78,53 @@ export function mapColumns(headerRow) {
     else extras.push({ index: i, label });
   });
   return { map, extras };
+}
+
+const MONEY_FIELDS = new Set(['deposit', 'withdraw', 'balance']);
+const GENERIC_AMOUNT = /^(amount|مبلغ)$/i;
+
+/** Project only eligible header labels into candidate rows. Never fill worksheet cells. */
+function statementHeaders(rows, merges) {
+  const headers = rows.slice(0, HEADER_SCAN);
+  const copied = new Set();
+  const parents = new Map();
+  const set = (row, col, value) => {
+    if (!copied.has(row)) {
+      headers[row] = [...(headers[row] || [])];
+      copied.add(row);
+    }
+    headers[row][col] = value;
+  };
+
+  for (const { top, left, bottom, right } of merges) {
+    if (bottom >= headers.length) continue;
+    const anchor = rows[top]?.[left];
+    const field = matchField(anchor);
+    if (!field) continue;
+    if (left === right) {
+      // Date, description and other row-spanning labels belong alongside the leaf headers.
+      if (bottom > top && !key(rows[bottom]?.[left])) set(bottom, left, anchor);
+      continue;
+    }
+    // A generic group (e.g. "Amounts") leaves explicit Debit/Credit children alone.
+    // A named money group can disambiguate one otherwise generic Amount child.
+    const childRow = bottom + 1;
+    if (!MONEY_FIELDS.has(field) || childRow >= headers.length) continue;
+    const children = (rows[childRow] || []).slice(left, right + 1);
+    const explicit = children.some((label) => matchField(label) === field);
+    const amounts = [];
+    children.forEach((label, index) => {
+      if (GENERIC_AMOUNT.test(key(label))) amounts.push(left + index);
+    });
+    if (!explicit && amounts.length === 0) continue;
+    if (!explicit && amounts.length === 1) set(childRow, amounts[0], anchor);
+    // The group starts at its left edge, which might contain a code, not an amount.
+    set(top, left, null);
+    if (!parents.has(childRow)) parents.set(childRow, new Set());
+    parents.get(childRow).add(top);
+  }
+
+  return { headers, parents };
 }
 
 const META = [
@@ -131,12 +180,13 @@ const TOTAL_RE = /جمع|مجموع|total/i;
  * parseStatement(rows) -> { ok, reason?, headerIndex, columns, extras, meta, records, dropped }
  * `records` keep their source row index so the UI can point at the original line.
  */
-export function parseStatement(rows, { sort = 'asc' } = {}) {
-  const header = findHeaderRow(rows);
+export function parseStatement(rows, { sort = 'asc', merges = [] } = {}) {
+  const { headers, parents } = merges.length ? statementHeaders(rows, merges) : { headers: rows };
+  const header = findHeaderRow(headers, { parents });
   if (header.index < 0) {
     return { ok: false, reason: 'no-header', headerIndex: -1, columns: {}, extras: [], meta: {}, records: [], dropped: { blank: 0, total: 0 } };
   }
-  const headerRow = rows[header.index] || [];
+  const headerRow = headers[header.index] || [];
   const { map, extras } = mapColumns(headerRow);
   const meta = readMeta(rows, header.index);
 
