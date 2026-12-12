@@ -88,6 +88,7 @@ function statementHeaders(rows, merges) {
   const headers = rows.slice(0, HEADER_SCAN);
   const copied = new Set();
   const parents = new Map();
+  const ambiguousRows = new Set();
   const set = (row, col, value) => {
     if (!copied.has(row)) {
       headers[row] = [...(headers[row] || [])];
@@ -111,20 +112,27 @@ function statementHeaders(rows, merges) {
     const childRow = bottom + 1;
     if (!MONEY_FIELDS.has(field) || childRow >= headers.length) continue;
     const children = (rows[childRow] || []).slice(left, right + 1);
-    const explicit = children.some((label) => matchField(label) === field);
+    const explicit = [];
     const amounts = [];
     children.forEach((label, index) => {
-      if (GENERIC_AMOUNT.test(key(label))) amounts.push(left + index);
+      if (matchField(label) === field) explicit.push(left + index);
+      else if (GENERIC_AMOUNT.test(key(label))) amounts.push(left + index);
     });
-    if (!explicit && amounts.length === 0) continue;
-    if (!explicit && amounts.length === 1) set(childRow, amounts[0], anchor);
+    const candidates = explicit.length ? explicit : amounts;
+    if (candidates.length === 0) continue;
+    if (candidates.length > 1) {
+      ambiguousRows.add(top);
+      ambiguousRows.add(childRow);
+    } else if (!explicit.length) {
+      set(childRow, candidates[0], anchor);
+    }
     // The group starts at its left edge, which might contain a code, not an amount.
     set(top, left, null);
     if (!parents.has(childRow)) parents.set(childRow, new Set());
     parents.get(childRow).add(top);
   }
 
-  return { headers, parents };
+  return { headers, parents, ambiguousRows };
 }
 
 const META = [
@@ -181,10 +189,12 @@ const TOTAL_RE = /جمع|مجموع|total/i;
  * `records` keep their source row index so the UI can point at the original line.
  */
 export function parseStatement(rows, { sort = 'asc', merges = [] } = {}) {
-  const { headers, parents } = merges.length ? statementHeaders(rows, merges) : { headers: rows };
+  const { headers, parents, ambiguousRows } = merges.length ? statementHeaders(rows, merges) : { headers: rows };
   const header = findHeaderRow(headers, { parents });
-  if (header.index < 0) {
-    return { ok: false, reason: 'no-header', headerIndex: -1, columns: {}, extras: [], meta: {}, records: [], dropped: { blank: 0, total: 0 } };
+  const ambiguous = ambiguousRows?.has(header.index) || (header.index < 0 && ambiguousRows?.size > 0);
+  if (ambiguous || header.index < 0) {
+    const reason = ambiguous ? 'ambiguous-amount-columns' : 'no-header';
+    return { ok: false, reason, headerIndex: header.index, columns: {}, extras: [], meta: {}, records: [], dropped: { blank: 0, total: 0 } };
   }
   const headerRow = headers[header.index] || [];
   const { map, extras } = mapColumns(headerRow);

@@ -241,22 +241,62 @@ test('a statement parses: amounts, dates, a dropped total row, and recomputed su
   assert.equal(s.from.text, '1405/06/05');
 });
 
-test('a money group with two Amount children does not pick one arbitrarily', () => {
-  const rows = [
-    ['Date', 'Description', 'Credit', null, 'Debit', 'Balance'],
-    [null, null, 'Amount', 'Amount', 'Debit', null],
-    ['1405/05/11', 'Synthetic transfer', 25, 30, 10, 1020],
-  ];
-  const merges = [
+
+const groupedMoney = ({ date, description, money, amount, balance }, leaf) => ({
+  rows: [
+    [date, description, money, null, balance],
+    [null, null, leaf, amount, null],
+    ['1405/05/11', 'Synthetic transfer', leaf === amount ? 25 : '0001', 30, 1020],
+  ],
+  merges: [
     { top: 0, left: 0, bottom: 1, right: 0 },
     { top: 0, left: 1, bottom: 1, right: 1 },
     { top: 0, left: 2, bottom: 0, right: 3 },
-    { top: 0, left: 5, bottom: 1, right: 5 },
-  ];
+    { top: 0, left: 4, bottom: 1, right: 4 },
+  ],
+});
+
+for (const { date, description, credit, debit, amount, balance } of [
+  { date: 'Date', description: 'Description', credit: 'Credit', debit: 'Debit', amount: 'Amount', balance: 'Balance' },
+  { date: 'تاریخ', description: 'شرح', credit: 'واریز', debit: 'برداشت', amount: 'مبلغ', balance: 'مانده' },
+]) {
+  for (const [money, field] of [[credit, 'deposit'], [debit, 'withdraw']]) {
+    test(`a ${money} group with two candidate amount columns blocks the report`, () => {
+      const { rows, merges } = groupedMoney({ date, description, money, amount, balance }, amount);
+      const statement = parseStatement(rows, { merges });
+      assert.equal(statement.ok, false);
+      assert.equal(statement.reason, 'ambiguous-amount-columns');
+      assert.deepEqual(statement.records, []);
+    });
+
+    test(`a one-sided statement with a single grouped ${money} amount remains valid`, () => {
+      const { rows, merges } = groupedMoney({ date, description, money, amount, balance }, 'Code');
+      const statement = parseStatement(rows, { merges });
+      assert.equal(statement.ok, true);
+      assert.equal(statement.columns[field], 3);
+      assert.equal(statement.records[0][field], 30);
+      assert.equal(statement.records[0][field === 'deposit' ? 'withdraw' : 'deposit'], 0);
+    });
+  }
+}
+
+
+test('a uniquely named amount column resolves a grouped header', () => {
+  const labels = { date: 'Date', description: 'Description', money: 'Credit', amount: 'Amount', balance: 'Balance' };
+  const { rows, merges } = groupedMoney(labels, 'Credit');
+  rows[2][2] = 25;
   const statement = parseStatement(rows, { merges });
-  assert.equal(statement.headerIndex, 1);
-  assert.equal(statement.columns.deposit, undefined);
-  assert.equal(statement.columns.withdraw, 4);
+  assert.equal(statement.ok, true);
+  assert.equal(statement.columns.deposit, 2);
+  assert.equal(statement.records[0].deposit, 25);
+});
+
+test('an ambiguous one-sided worksheet still gives the amount error when no header scores', () => {
+  const labels = { date: 'Date', description: null, money: 'Credit', amount: 'Amount', balance: 'Balance' };
+  const { rows, merges } = groupedMoney(labels, 'Amount');
+  const statement = parseStatement(rows, { merges });
+  assert.equal(statement.headerIndex, -1);
+  assert.equal(statement.reason, 'ambiguous-amount-columns');
 });
 
 test('an account number repeated on every row becomes metadata, not a column', () => {

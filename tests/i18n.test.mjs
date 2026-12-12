@@ -23,7 +23,7 @@ test('t() returns localized strings with English fallback', () => {
 });
 
 test('the worksheet picker has localized labels in both UI languages', () => {
-  for (const key of ['Title', 'Label', 'Continue', 'Cancel', 'Close', 'NoStatement'].map((name) => 'bankSheet' + name)) {
+  for (const key of ['Title', 'Label', 'Continue', 'Cancel', 'Close', 'NoStatement', 'AmbiguousAmounts'].map((name) => 'bankSheet' + name)) {
     assert.notEqual(t(key, 'en'), key);
     assert.notEqual(t(key, 'fa'), t(key, 'en'));
   }

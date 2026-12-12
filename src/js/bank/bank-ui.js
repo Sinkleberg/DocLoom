@@ -60,7 +60,8 @@ export async function openBankImport(file) {
 function showBankReport(sheet, fileName) {
   const statement = sheet && parseStatement(sheet.rows, { merges: sheet.merges });
   if (!statement?.ok) {
-    return notify(t('bankSheetNoStatement', store.get('lang')), { duration: 7000 });
+    const message = statement?.reason === 'ambiguous-amount-columns' ? 'bankSheetAmbiguousAmounts' : 'bankSheetNoStatement';
+    return notify(t(message, store.get('lang')), { duration: 7000 });
   }
 
   const bank = guessBank(fileName, sheet.name, JSON.stringify(statement.meta));

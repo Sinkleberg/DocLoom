@@ -2,6 +2,7 @@
 import { fileURLToPath } from 'node:url';
 import { test, expect } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
+import { zipSync, strToU8 } from 'fflate';
 import { openApp, offTargetRequests } from './helpers.mjs';
 
 for (const sample of [
@@ -60,4 +61,47 @@ for (const sample of [
     expect(errors).toEqual([]);
     expect(offTargetRequests(requests, baseURL)).toEqual([]);
   });
+}
+
+function ambiguousStatement({ date, description, amount, balance }, money) {
+  const string = (ref, value) => `<c r="${ref}" t="inlineStr"><is><t>${value}</t></is></c>`;
+  const number = (ref, value) => `<c r="${ref}"><v>${value}</v></c>`;
+  const rows = [
+    [string('A1', date), string('B1', description), string('C1', money), string('E1', balance)],
+    [string('C2', amount), string('D2', amount)],
+    [string('A3', '1405/05/11'), string('B3', 'Synthetic transfer'), number('C3', 25), number('D3', 30), number('E3', 1020)],
+  ];
+  const sheet = '<worksheet><sheetData>' +
+    rows.map((cells, index) => `<row r="${index + 1}">${cells.join('')}</row>`).join('') +
+    '</sheetData><mergeCells>' +
+    ['A1:A2', 'B1:B2', 'C1:D1', 'E1:E2'].map((ref) => `<mergeCell ref="${ref}"/>`).join('') +
+    '</mergeCells></worksheet>';
+  return Buffer.from(zipSync({ 'xl/worksheets/sheet1.xml': strToU8(sheet) }));
+}
+
+for (const options of [
+  { lang: 'en', date: 'Date', description: 'Description', amount: 'Amount', balance: 'Balance',
+    headers: ['Credit', 'Debit'], warning: 'A grouped header has more than one possible amount column.' },
+  { lang: 'fa', date: 'تاریخ', description: 'شرح', amount: 'مبلغ', balance: 'مانده',
+    headers: ['واریز', 'برداشت'], warning: 'یک سرستون گروهی بیش از یک ستون مبلغ دارد.' },
+]) {
+  for (const money of options.headers) {
+    test(`ambiguous ${money} blocks import in ${options.lang}`, async ({ page, baseURL }, info) => {
+      await page.route(/^https?:/, (route) => route.request().url().startsWith(baseURL + '/') ? route.continue() : route.abort());
+      await openApp(page);
+      if (await page.locator('html').getAttribute('lang') !== options.lang) await page.locator('#langToggle').click();
+      const doc = page.locator('#preview');
+      const original = await doc.innerHTML();
+      await page.setInputFiles('#file', {
+        name: 'fictional-ambiguous-statement.xlsx',
+        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        buffer: ambiguousStatement(options, money),
+      });
+      const status = page.locator('#status');
+      await expect(status.locator('.status-text')).toContainText(options.warning);
+      await status.screenshot({ path: info.outputPath('ambiguity-warning.png'), animations: 'disabled' });
+      await expect(page.getByRole('dialog')).toHaveCount(0);
+      expect(await doc.innerHTML()).toBe(original);
+    });
+  }
 }
