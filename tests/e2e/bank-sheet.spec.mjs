@@ -63,30 +63,44 @@ for (const sample of [
   });
 }
 
-function ambiguousStatement({ date, description, amount, balance }, money) {
+function ambiguousStatement({ date, description, balance }, heading, children) {
   const string = (ref, value) => `<c r="${ref}" t="inlineStr"><is><t>${value}</t></is></c>`;
   const number = (ref, value) => `<c r="${ref}"><v>${value}</v></c>`;
+  const columns = ['C', 'D', 'E'].slice(0, children.length);
+  const balanceCol = children.length === 2 ? 'E' : 'F';
   const rows = [
-    [string('A1', date), string('B1', description), string('C1', money), string('E1', balance)],
-    [string('C2', amount), string('D2', amount)],
-    [string('A3', '1405/05/11'), string('B3', 'Synthetic transfer'), number('C3', 25), number('D3', 30), number('E3', 1020)],
+    [string('A1', date), string('B1', description), string('C1', heading), string(balanceCol + '1', balance)],
+    children.map((label, index) => string(columns[index] + '2', label)),
+    [
+      string('A3', '1405/05/11'), string('B3', 'Synthetic transfer'),
+      ...columns.map((col, index) => number(col + '3', [25, 30, 10][index])), number(balanceCol + '3', 1020),
+    ],
   ];
   const sheet = '<worksheet><sheetData>' +
     rows.map((cells, index) => `<row r="${index + 1}">${cells.join('')}</row>`).join('') +
     '</sheetData><mergeCells>' +
-    ['A1:A2', 'B1:B2', 'C1:D1', 'E1:E2'].map((ref) => `<mergeCell ref="${ref}"/>`).join('') +
+    ['A1:A2', 'B1:B2', 'C1:' + columns.at(-1) + '1', balanceCol + '1:' + balanceCol + '2']
+      .map((ref) => `<mergeCell ref="${ref}"/>`).join('') +
     '</mergeCells></worksheet>';
   return Buffer.from(zipSync({ 'xl/worksheets/sheet1.xml': strToU8(sheet) }));
 }
 
 for (const options of [
   { lang: 'en', date: 'Date', description: 'Description', amount: 'Amount', balance: 'Balance',
-    headers: ['Credit', 'Debit'], warning: 'A grouped header has more than one possible amount column.' },
+    headers: ['Credit', 'Debit'], group: 'Amounts', unresolved: ['Code', 'Value'],
+    warning: 'A grouped header does not uniquely identify its amount columns.' },
   { lang: 'fa', date: 'تاریخ', description: 'شرح', amount: 'مبلغ', balance: 'مانده',
-    headers: ['واریز', 'برداشت'], warning: 'یک سرستون گروهی بیش از یک ستون مبلغ دارد.' },
+    headers: ['واریز', 'برداشت'], group: 'مبالغ', unresolved: ['کد', 'ارزش'],
+    warning: 'ستون‌های مبلغ در یک سرستون گروهی به‌روشنی مشخص نیستند.' },
 ]) {
-  for (const money of options.headers) {
-    test(`ambiguous ${money} blocks import in ${options.lang}`, async ({ page, baseURL }, info) => {
+  const [credit, debit] = options.headers;
+  const scenarios = [
+    ...options.headers.map((heading) => ({ title: heading, heading, children: [options.amount, options.amount] })),
+    { title: 'group with unresolved children', heading: credit, children: options.unresolved },
+    { title: 'group with duplicate named children', heading: options.group, children: [credit, credit, debit] },
+  ];
+  for (const { title, heading, children } of scenarios) {
+    test(`ambiguous ${title} blocks import in ${options.lang}`, async ({ page, baseURL }, info) => {
       await page.route(/^https?:/, (route) => route.request().url().startsWith(baseURL + '/') ? route.continue() : route.abort());
       await openApp(page);
       if (await page.locator('html').getAttribute('lang') !== options.lang) await page.locator('#langToggle').click();
@@ -95,7 +109,7 @@ for (const options of [
       await page.setInputFiles('#file', {
         name: 'fictional-ambiguous-statement.xlsx',
         mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        buffer: ambiguousStatement(options, money),
+        buffer: ambiguousStatement(options, heading, children),
       });
       const status = page.locator('#status');
       await expect(status.locator('.status-text')).toContainText(options.warning);

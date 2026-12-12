@@ -82,12 +82,25 @@ export function mapColumns(headerRow) {
 
 const MONEY_FIELDS = new Set(['deposit', 'withdraw', 'balance']);
 const GENERIC_AMOUNT = /^(amount|مبلغ)$/i;
+const GENERIC_AMOUNT_GROUP = /^(amounts?|مبلغ|مبالغ)$/i;
+
+function hasDuplicateMoneyColumns(row) {
+  const seen = new Set();
+  for (const label of row) {
+    const field = matchField(label);
+    if (!MONEY_FIELDS.has(field)) continue;
+    if (seen.has(field)) return true;
+    seen.add(field);
+  }
+  return false;
+}
 
 /** Project only eligible header labels into candidate rows. Never fill worksheet cells. */
 function statementHeaders(rows, merges) {
   const headers = rows.slice(0, HEADER_SCAN);
   const copied = new Set();
   const parents = new Map();
+  const horizontal = new Map();
   const ambiguousRows = new Set();
   const set = (row, col, value) => {
     if (!copied.has(row)) {
@@ -101,37 +114,62 @@ function statementHeaders(rows, merges) {
     if (bottom >= headers.length) continue;
     const anchor = rows[top]?.[left];
     const field = matchField(anchor);
-    if (!field) continue;
     if (left === right) {
       // Date, description and other row-spanning labels belong alongside the leaf headers.
-      if (bottom > top && !key(rows[bottom]?.[left])) set(bottom, left, anchor);
+      if (field && bottom > top && !key(rows[bottom]?.[left])) set(bottom, left, anchor);
       continue;
     }
-    // A generic group (e.g. "Amounts") leaves explicit Debit/Credit children alone.
-    // A named money group can disambiguate one otherwise generic Amount child.
+    if (!horizontal.has(top)) horizontal.set(top, []);
+    horizontal.get(top).push({ left, right });
+
     const childRow = bottom + 1;
-    if (!MONEY_FIELDS.has(field) || childRow >= headers.length) continue;
-    const children = (rows[childRow] || []).slice(left, right + 1);
-    const explicit = [];
-    const amounts = [];
-    children.forEach((label, index) => {
-      if (matchField(label) === field) explicit.push(left + index);
-      else if (GENERIC_AMOUNT.test(key(label))) amounts.push(left + index);
-    });
-    const candidates = explicit.length ? explicit : amounts;
-    if (candidates.length === 0) continue;
-    if (candidates.length > 1) {
+    const children = childRow < headers.length ? (rows[childRow] || []).slice(left, right + 1) : [];
+    const childFields = children.map(matchField);
+    const named = MONEY_FIELDS.has(field);
+    const generic = GENERIC_AMOUNT_GROUP.test(key(anchor));
+    const hasMoneyChild = childFields.some((child) => MONEY_FIELDS.has(child));
+    if (!named && !generic && !hasMoneyChild) continue;
+
+    if (named) {
+      const explicit = [];
+      const amounts = [];
+      children.forEach((label, index) => {
+        if (childFields[index] === field) explicit.push(left + index);
+        else if (GENERIC_AMOUNT.test(key(label))) amounts.push(left + index);
+      });
+      const candidates = explicit.length ? explicit : amounts;
+      if (candidates.length !== 1) {
+        ambiguousRows.add(top);
+        ambiguousRows.add(childRow);
+      } else if (!explicit.length) {
+        set(childRow, candidates[0], anchor);
+      }
+      // A spanning label describes the group, not the cell underneath its left edge.
+      set(top, left, null);
+    } else if (!hasMoneyChild || children.some((label) => GENERIC_AMOUNT.test(key(label)))) {
       ambiguousRows.add(top);
       ambiguousRows.add(childRow);
-    } else if (!explicit.length) {
-      set(childRow, candidates[0], anchor);
     }
-    // The group starts at its left edge, which might contain a code, not an amount.
-    set(top, left, null);
     if (!parents.has(childRow)) parents.set(childRow, new Set());
     parents.get(childRow).add(top);
   }
 
+  for (const [childRow, parentRows] of parents) {
+    if (childRow < headers.length) {
+      // A named column beside a horizontal group may occupy only the top header row.
+      for (const parent of parentRows) {
+        const spans = horizontal.get(parent);
+        headers[parent]?.forEach((label, col) => {
+          if (matchField(label) && !key(headers[childRow]?.[col]) && !spans.some(({ left, right }) => left <= col && col <= right)) {
+            set(childRow, col, label);
+          }
+        });
+      }
+    }
+    if (!hasDuplicateMoneyColumns(headers[childRow] || [])) continue;
+    ambiguousRows.add(childRow);
+    for (const parent of parentRows) ambiguousRows.add(parent);
+  }
   return { headers, parents, ambiguousRows };
 }
 
