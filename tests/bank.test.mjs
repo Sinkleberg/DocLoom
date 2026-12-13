@@ -391,31 +391,50 @@ test('a grouped header keeps the standalone columns beside the group', () => {
   assert.deepEqual(statement.records.map(({ deposit, withdraw, balance }) => [deposit, withdraw, balance]), [[30, 10, 1020]]);
 });
 
-for (const { date, description, credit, debit, balance, amount, code } of [
-  { date: 'Date', description: 'Description', credit: 'Credit', debit: 'Debit', balance: 'Balance', amount: 'Amount', code: 'Code' },
-  { date: 'تاریخ', description: 'شرح', credit: 'واریز', debit: 'برداشت', balance: 'مانده', amount: 'مبلغ', code: 'کد' },
+for (const { date, description, credit, debit, balance, amount, code, sublabels } of [
+  { date: 'Date', description: 'Description', credit: 'Credit', debit: 'Debit', balance: 'Balance',
+    amount: 'Amount', code: 'Code', sublabels: ['USD', 'Value', 'Reference'] },
+  { date: 'تاریخ', description: 'شرح', credit: 'واریز', debit: 'برداشت', balance: 'مانده',
+    amount: 'مبلغ', code: 'کد', sublabels: ['ریال', 'ارزش', 'پیگیری'] },
 ]) {
   for (const [group, standalone] of [[credit, debit], [debit, credit]]) {
-    test(`a standalone ${standalone} heading supplies the role of a generic amount leaf`, () => {
-      const groupedCredit = group === credit;
-      const rows = [
-        [date, description, group, null, standalone, balance],
-        [null, null, code, amount, amount, null],
-        ['1405/05/11', 'Synthetic transfer', '0001', groupedCredit ? 30 : 10, groupedCredit ? 10 : 30, 1020],
-      ];
-      const merges = [{ top: 0, left: 2, bottom: 0, right: 3 }];
-      const raw = structuredClone(rows);
-      const statement = parseStatement(rows, { merges });
-      assert.equal(statement.ok, true);
-      assert.equal(statement.headerIndex, 1);
-      assert.deepEqual(statement.columns, {
-        date: 0, desc: 1, deposit: groupedCredit ? 3 : 4, withdraw: groupedCredit ? 4 : 3, balance: 5,
+    const groupedCredit = group === credit;
+    const merges = [{ top: 0, left: 2, bottom: 0, right: 3 }];
+    const rowsWith = (leaf) => [
+      // Omit the separate balance column for the conflicting-role case.
+      [date, description, group, null, standalone, leaf === balance ? null : balance],
+      [null, null, code, amount, leaf, null],
+      ['1405/05/11', 'Synthetic transfer', '0001', groupedCredit ? 30 : 10, groupedCredit ? 10 : 30, 1020],
+    ];
+
+    for (const [leaf, detail] of [[amount, 'generic'], [standalone, 'explicit']]) {
+      test(`a standalone ${standalone} heading keeps a valid ${detail} amount leaf`, () => {
+        const rows = rowsWith(leaf);
+        const raw = structuredClone(rows);
+        const statement = parseStatement(rows, { merges });
+        assert.equal(statement.ok, true);
+        assert.equal(statement.headerIndex, 1);
+        assert.deepEqual(statement.columns, {
+          date: 0, desc: 1, deposit: groupedCredit ? 3 : 4, withdraw: groupedCredit ? 4 : 3, balance: 5,
+        });
+        assert.deepEqual(statement.records.map((record) => ({
+          credit: record.deposit, debit: record.withdraw, balance: record.balance, code: record.extra[code],
+        })), [{ credit: 30, debit: 10, balance: 1020, code: '0001' }]);
+        assert.deepEqual(rows, raw);
       });
-      assert.deepEqual(statement.records.map((record) => ({
-        credit: record.deposit, debit: record.withdraw, balance: record.balance, code: record.extra[code],
-      })), [{ credit: 30, debit: 10, balance: 1020, code: '0001' }]);
-      assert.deepEqual(rows, raw);
-    });
+    }
+
+    for (const sublabel of [...sublabels, balance]) {
+      test(`an unresolved standalone ${standalone} sublabel (${sublabel}) blocks import`, () => {
+        const rows = rowsWith(sublabel);
+        const raw = structuredClone(rows);
+        const statement = parseStatement(rows, { merges });
+        assert.equal(statement.ok, false);
+        assert.equal(statement.reason, 'ambiguous-amount-columns');
+        assert.deepEqual(statement.records, []);
+        assert.deepEqual(rows, raw);
+      });
+    }
   }
 }
 

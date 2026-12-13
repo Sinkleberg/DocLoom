@@ -121,10 +121,10 @@ for (const options of [
   }
 }
 
-function standaloneAmountStatement({ group, standalone, date, description, code, amount, balance, groupedCredit }) {
+function standaloneAmountStatement({ group, standalone, date, description, code, amount, balance, groupedCredit }, standaloneLeaf = amount) {
   const strings = [
     { A: date, B: description, C: group, E: standalone, F: balance },
-    { C: code, D: amount, E: amount },
+    { C: code, D: amount, E: standaloneLeaf },
     { A: '1405/05/11', B: 'Synthetic transfer', C: '0001' },
   ];
   const rows = strings.map((cells, index) => {
@@ -140,9 +140,11 @@ function standaloneAmountStatement({ group, standalone, date, description, code,
 
 for (const sample of [
   { lang: 'en', group: 'Credit', standalone: 'Debit', date: 'Date', description: 'Description',
-    code: 'Code', amount: 'Amount', balance: 'Balance', groupedCredit: true },
+    code: 'Code', amount: 'Amount', balance: 'Balance', groupedCredit: true, sublabel: 'USD',
+    warning: 'A grouped header does not uniquely identify its amount columns.' },
   { lang: 'fa', group: 'برداشت', standalone: 'واریز', date: 'تاریخ', description: 'شرح',
-    code: 'کد', amount: 'مبلغ', balance: 'مانده', groupedCredit: false },
+    code: 'کد', amount: 'مبلغ', balance: 'مانده', groupedCredit: false, sublabel: 'ریال',
+    warning: 'ستون‌های مبلغ در یک سرستون گروهی به‌روشنی مشخص نیستند.' },
 ]) {
   test(`a standalone amount survives preview and download (${sample.lang})`, async ({ page, baseURL }, info) => {
     // Exercise the browser-download fallback without opening a native save dialog.
@@ -178,6 +180,28 @@ for (const sample of [
       return [...(row?.querySelectorAll(amountCells) || [])].map((cell) => cell.textContent.trim());
     }, { html, amountCells });
     expect(savedAmounts).toEqual(amounts);
+    expect(errors).toEqual([]);
+    expect(offTargetRequests(requests, baseURL)).toEqual([]);
+  });
+
+  test(`an unresolved standalone amount blocks preview (${sample.lang})`, async ({ page, baseURL }, info) => {
+    await page.route(/^https?:/, (route) => route.request().url().startsWith(baseURL + '/') ? route.continue() : route.abort());
+    const { errors, requests } = await openApp(page);
+    if (await page.locator('html').getAttribute('lang') !== sample.lang) await page.locator('#langToggle').click();
+    const document = page.locator('#preview');
+    const original = await document.innerHTML();
+
+    await page.setInputFiles('#file', {
+      name: 'fictional-unresolved-amount.xlsx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: standaloneAmountStatement(sample, sample.sublabel),
+    });
+
+    const status = page.locator('#status');
+    await expect(status.locator('.status-text')).toContainText(sample.warning);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(await document.innerHTML()).toBe(original);
+    await status.screenshot({ path: info.outputPath('unresolved-amount-warning.png'), animations: 'disabled' });
     expect(errors).toEqual([]);
     expect(offTargetRequests(requests, baseURL)).toEqual([]);
   });

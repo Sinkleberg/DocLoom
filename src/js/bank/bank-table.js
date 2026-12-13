@@ -163,12 +163,17 @@ function statementHeaders(rows, merges) {
           const field = matchField(label);
           if (!field || spans.some(({ left, right }) => left <= col && col <= right)) return;
           const leaf = key(headers[childRow]?.[col]);
-          // A generic amount beneath a standalone money heading inherits that column's role.
-          if (!leaf || (MONEY_FIELDS.has(field) && GENERIC_AMOUNT.test(leaf))) set(childRow, col, label);
+          const money = MONEY_FIELDS.has(field);
+          if (!leaf || (money && GENERIC_AMOUNT.test(leaf))) {
+            set(childRow, col, label);
+          } else if (money && matchField(leaf) !== field) {
+            // A different or unknown label cannot silently replace an explicit money role.
+            ambiguousRows.add(childRow);
+          }
         });
       }
     }
-    if (!hasDuplicateMoneyColumns(headers[childRow] || [])) continue;
+    if (!ambiguousRows.has(childRow) && !hasDuplicateMoneyColumns(headers[childRow] || [])) continue;
     ambiguousRows.add(childRow);
     for (const parent of parentRows) ambiguousRows.add(parent);
   }
