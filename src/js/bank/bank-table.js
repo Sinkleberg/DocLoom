@@ -160,9 +160,11 @@ function statementHeaders(rows, merges) {
       for (const parent of parentRows) {
         const spans = horizontal.get(parent);
         headers[parent]?.forEach((label, col) => {
-          if (matchField(label) && !key(headers[childRow]?.[col]) && !spans.some(({ left, right }) => left <= col && col <= right)) {
-            set(childRow, col, label);
-          }
+          const field = matchField(label);
+          if (!field || spans.some(({ left, right }) => left <= col && col <= right)) return;
+          const leaf = key(headers[childRow]?.[col]);
+          // A generic amount beneath a standalone money heading inherits that column's role.
+          if (!leaf || (MONEY_FIELDS.has(field) && GENERIC_AMOUNT.test(leaf))) set(childRow, col, label);
         });
       }
     }

@@ -1,3 +1,4 @@
+import { readFile } from 'node:fs/promises';
 
 import { fileURLToPath } from 'node:url';
 import { test, expect } from '@playwright/test';
@@ -118,4 +119,66 @@ for (const options of [
       expect(await doc.innerHTML()).toBe(original);
     });
   }
+}
+
+function standaloneAmountStatement({ group, standalone, date, description, code, amount, balance, groupedCredit }) {
+  const strings = [
+    { A: date, B: description, C: group, E: standalone, F: balance },
+    { C: code, D: amount, E: amount },
+    { A: '1405/05/11', B: 'Synthetic transfer', C: '0001' },
+  ];
+  const rows = strings.map((cells, index) => {
+    const row = index + 1;
+    const text = Object.entries(cells).map(([col, value]) => `<c r="${col}${row}" t="inlineStr"><is><t>${value}</t></is></c>`);
+    const numbers = index === 2 ? [groupedCredit ? 30 : 10, groupedCredit ? 10 : 30, 1020]
+      .map((value, column) => `<c r="${'DEF'[column]}3"><v>${value}</v></c>`) : [];
+    return `<row r="${row}">${text.concat(numbers).join('')}</row>`;
+  });
+  const sheet = `<worksheet><sheetData>${rows.join('')}</sheetData><mergeCells><mergeCell ref="C1:D1"/></mergeCells></worksheet>`;
+  return Buffer.from(zipSync({ 'xl/worksheets/sheet1.xml': strToU8(sheet) }));
+}
+
+for (const sample of [
+  { lang: 'en', group: 'Credit', standalone: 'Debit', date: 'Date', description: 'Description',
+    code: 'Code', amount: 'Amount', balance: 'Balance', groupedCredit: true },
+  { lang: 'fa', group: 'برداشت', standalone: 'واریز', date: 'تاریخ', description: 'شرح',
+    code: 'کد', amount: 'مبلغ', balance: 'مانده', groupedCredit: false },
+]) {
+  test(`a standalone amount survives preview and download (${sample.lang})`, async ({ page, baseURL }, info) => {
+    // Exercise the browser-download fallback without opening a native save dialog.
+    await page.addInitScript(() => { window.showSaveFilePicker = undefined; });
+    await page.route(/^https?:/, (route) => route.request().url().startsWith(baseURL + '/') ? route.continue() : route.abort());
+    const { errors, requests } = await openApp(page);
+    if (await page.locator('html').getAttribute('lang') !== sample.lang) await page.locator('#langToggle').click();
+    await page.setInputFiles('#file', {
+      name: 'fictional-standalone-amount.xlsx',
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      buffer: standaloneAmountStatement(sample),
+    });
+
+    const table = page.locator('.bank-preview table.stmt');
+    await expect(table.locator('tbody tr')).toHaveCount(1);
+    const amounts = ['۳۰', '۱۰', '۱٬۰۲۰'];
+    const amountCells = '.s-in,.s-out,.s-bal';
+    await expect(table.locator('tbody tr').locator(amountCells)).toHaveText(amounts);
+    await table.screenshot({ path: info.outputPath('standalone-amount-preview.png'), animations: 'disabled' });
+
+    await page.keyboard.press('Enter');
+    await expect(page.locator('#preview table.stmt tbody tr')).toHaveCount(1);
+    const downloaded = page.waitForEvent('download');
+    await page.locator('#quickHtml').click();
+    await page.getByRole('dialog').locator('button.primary').click();
+    const download = await downloaded;
+    const path = info.outputPath('standalone-amount.html');
+    await download.saveAs(path);
+    const html = await readFile(path, 'utf8');
+    const savedAmounts = await page.evaluate(({ html, amountCells }) => {
+      const saved = new DOMParser().parseFromString(html, 'text/html');
+      const row = saved.querySelector('table.stmt tbody tr');
+      return [...(row?.querySelectorAll(amountCells) || [])].map((cell) => cell.textContent.trim());
+    }, { html, amountCells });
+    expect(savedAmounts).toEqual(amounts);
+    expect(errors).toEqual([]);
+    expect(offTargetRequests(requests, baseURL)).toEqual([]);
+  });
 }
